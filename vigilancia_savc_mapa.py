@@ -124,11 +124,9 @@ def obtener_sigmets_savf():
                 fir_name = str(s.get("firName") or "").upper()
                 raw = str(s.get("rawSigmet") or "").upper()
 
-                # Todos los de Argentina (para depurar)
                 if fir_id.startswith("SA") or icao_emisor.startswith("SA"):
                     sigmets_arg.append(s)
 
-                # Filtro específico FIR Comodoro (SAVF / SAVC)
                 if (
                     fir_id in ("SAVF", "SAVC")
                     or icao_emisor in ("SAVF", "SAVC")
@@ -378,206 +376,238 @@ sigmets, sigmets_arg = obtener_sigmets_savf()
 
 st.caption(f"Última consulta a AviationWeather: **{ultima_act}** · Refresh automático de caché cada **15 min**.")
 
-# Mapa con SATÉLITE (Esri) por defecto + capas alternativas
-mapa = folium.Map(location=[-48.5, -67.5], zoom_start=5, tiles=None)
+tab_mapa, tab_sigwx = st.tabs(["🗺️ Mapa y Vigilancia", "🌩️ Carta SIGWX"])
 
-folium.TileLayer(
-    tiles="https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}",
-    attr="Esri",
-    name="Satélite (Esri)",
-    show=True,
-).add_to(mapa)
+# ==========================================
+# PESTAÑA 1: MAPA Y VIGILANCIA
+# ==========================================
+with tab_mapa:
+    mapa = folium.Map(location=[-48.5, -67.5], zoom_start=5, tiles=None)
 
-folium.TileLayer(
-    tiles="OpenStreetMap",
-    name="Mapa (OpenStreetMap)",
-    show=False,
-).add_to(mapa)
-
-folium.TileLayer(
-    tiles="https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png",
-    attr="CARTO",
-    name="Oscuro (Carto)",
-    show=False,
-).add_to(mapa)
-
-# 1) Límite FIR SAVF
-if mostrar_fir:
-    folium.Polygon(
-        locations=FIR_SAVF_COORDS,
-        color="#38bdf8",
-        weight=2,
-        dash_array="6, 6",
-        fill=True,
-        fill_color="#38bdf8",
-        fill_opacity=0.06,
-        tooltip="FIR Comodoro Rivadavia (SAVF)",
+    folium.TileLayer(
+        tiles="https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}",
+        attr="Esri",
+        name="Satélite (Esri)",
+        show=True,
     ).add_to(mapa)
 
-# 2) SIGMET vigentes
-if mostrar_sigmets and sigmets:
-    for s in sigmets:
-        coords = s.get("coords") or []
-        if len(coords) < 3:
-            continue
-        poly = [[c["lat"], c["lon"]] for c in coords if "lat" in c and "lon" in c]
-        if len(poly) < 3:
-            continue
-        hazard = str(s.get("hazard") or "OTRO").upper()
-        color_s = COLOR_SIGMET.get(hazard, "#ff4757")
-        raw_s = s.get("rawSigmet", "Sin texto")
+    folium.TileLayer(
+        tiles="OpenStreetMap",
+        name="Mapa (OpenStreetMap)",
+        show=False,
+    ).add_to(mapa)
 
+    folium.TileLayer(
+        tiles="https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png",
+        attr="CARTO",
+        name="Oscuro (Carto)",
+        show=False,
+    ).add_to(mapa)
+
+    if mostrar_fir:
         folium.Polygon(
-            locations=poly,
-            color=color_s,
+            locations=FIR_SAVF_COORDS,
+            color="#38bdf8",
             weight=2,
+            dash_array="6, 6",
             fill=True,
-            fill_color=color_s,
-            fill_opacity=0.32,
-            tooltip=f"SIGMET {hazard}",
-            popup=folium.Popup(
-                f"<div style='width:300px;font-size:11px;'><b>SIGMET {hazard}</b><br><code>{raw_s}</code></div>",
-                max_width=320,
-            ),
+            fill_color="#38bdf8",
+            fill_opacity=0.06,
+            tooltip="FIR Comodoro Rivadavia (SAVF)",
         ).add_to(mapa)
 
-folium.LayerControl().add_to(mapa)
+    if mostrar_sigmets and sigmets:
+        for s in sigmets:
+            coords = s.get("coords") or []
+            if len(coords) < 3:
+                continue
+            poly = [[c["lat"], c["lon"]] for c in coords if "lat" in c and "lon" in c]
+            if len(poly) < 3:
+                continue
+            hazard = str(s.get("hazard") or "OTRO").upper()
+            color_s = COLOR_SIGMET.get(hazard, "#ff4757")
+            raw_s = s.get("rawSigmet", "Sin texto")
 
-# 3) Estaciones METAR/TAF
-resumen = []
-desvios_int = []
-desvios_nac = []
-ok_count = 0
-fail_count = 0
+            folium.Polygon(
+                locations=poly,
+                color=color_s,
+                weight=2,
+                fill=True,
+                fill_color=color_s,
+                fill_opacity=0.32,
+                tooltip=f"SIGMET {hazard}",
+                popup=folium.Popup(
+                    f"<div style='width:300px;font-size:11px;'><b>SIGMET {hazard}</b><br><code>{raw_s}</code></div>",
+                    max_width=320,
+                ),
+            ).add_to(mapa)
 
-for icao, info in ESTACIONES_SAVC.items():
-    m_data = metars.get(icao)
-    t_data = tafs.get(icao)
-    m_raw = m_data.get("rawOb", "Sin METAR") if m_data else "Sin METAR"
-    t_raw = t_data.get("rawTAF", "Sin TAF") if t_data else "Sin TAF"
+    folium.LayerControl().add_to(mapa)
 
-    cumple, motivos = evaluar_cumplimiento_taf(m_data, t_data, filtros)
+    resumen = []
+    desvios_int = []
+    desvios_nac = []
+    ok_count = 0
+    fail_count = 0
 
-    # Guardar para el boletín siempre (independiente del filtro visual)
-    if cumple is False:
-        registro_desvio = {
-            "icao": icao,
-            "nombre": info["nombre"],
-            "motivos": motivos,
-            "metar": m_raw,
-            "taf": t_raw,
-        }
-        if info["tipo"] == "Internacional":
-            desvios_int.append(registro_desvio)
+    for icao, info in ESTACIONES_SAVC.items():
+        m_data = metars.get(icao)
+        t_data = tafs.get(icao)
+        m_raw = m_data.get("rawOb", "Sin METAR") if m_data else "Sin METAR"
+        t_raw = t_data.get("rawTAF", "Sin TAF") if t_data else "Sin TAF"
+
+        cumple, motivos = evaluar_cumplimiento_taf(m_data, t_data, filtros)
+
+        if cumple is False:
+            registro_desvio = {
+                "icao": icao,
+                "nombre": info["nombre"],
+                "motivos": motivos,
+                "metar": m_raw,
+                "taf": t_raw,
+            }
+            if info["tipo"] == "Internacional":
+                desvios_int.append(registro_desvio)
+            else:
+                desvios_nac.append(registro_desvio)
+
+        if filtro_tipo == "Internacionales" and info["tipo"] != "Internacional":
+            continue
+        if filtro_tipo == "Nacionales" and info["tipo"] != "Nacional":
+            continue
+
+        if cumple is True:
+            color, estado_txt, estado_ico, orden = "#2ecc71", "CUMPLE TAF", "🟢 OK", 2
+            ok_count += 1
+        elif cumple is False:
+            color, estado_txt, estado_ico, orden = "#e74c3c", "DESVIACIÓN", "🔴 DESVIACIÓN", 0
+            fail_count += 1
         else:
-            desvios_nac.append(registro_desvio)
+            color, estado_txt, estado_ico, orden = "#95a5a6", "SIN DATOS", "⚪ SIN DATOS", 1
 
-    # Aplicar filtro visual de clasificación
-    if filtro_tipo == "Internacionales" and info["tipo"] != "Internacional":
-        continue
-    if filtro_tipo == "Nacionales" and info["tipo"] != "Nacional":
-        continue
+        motivos_html = "<br>".join([f"• {m}" for m in motivos]) if motivos else "Sin desviaciones detectadas."
+        badge_tipo = "INT" if info["tipo"] == "Internacional" else "NAC"
 
-    if cumple is True:
-        color, estado_txt, estado_ico, orden = "#2ecc71", "CUMPLE TAF", "🟢 OK", 2
-        ok_count += 1
-    elif cumple is False:
-        color, estado_txt, estado_ico, orden = "#e74c3c", "DESVIACIÓN", "🔴 DESVIACIÓN", 0
-        fail_count += 1
-    else:
-        color, estado_txt, estado_ico, orden = "#95a5a6", "SIN DATOS", "⚪ SIN DATOS", 1
+        popup_html = f"""
+        <div style="font-family: sans-serif; width: 340px; font-size: 12px;">
+            <h4 style="margin: 0 0 4px 0; color: {color};">{icao} [{badge_tipo}] — {info['nombre']} ({estado_txt})</h4>
+            <hr style="margin: 4px 0;">
+            <b>Auditoría:</b><br>{motivos_html}<br><br>
+            <b>METAR:</b><br><code>{m_raw}</code><br><br>
+            <b>TAF:</b><br><code>{t_raw}</code>
+        </div>
+        """
 
-    motivos_html = "<br>".join([f"• {m}" for m in motivos]) if motivos else "Sin desviaciones detectadas."
-    badge_tipo = "INT" if info["tipo"] == "Internacional" else "NAC"
-
-    popup_html = f"""
-    <div style="font-family: sans-serif; width: 340px; font-size: 12px;">
-        <h4 style="margin: 0 0 4px 0; color: {color};">{icao} [{badge_tipo}] — {info['nombre']} ({estado_txt})</h4>
-        <hr style="margin: 4px 0;">
-        <b>Auditoría:</b><br>{motivos_html}<br><br>
-        <b>METAR:</b><br><code>{m_raw}</code><br><br>
-        <b>TAF:</b><br><code>{t_raw}</code>
-    </div>
-    """
-
-    folium.CircleMarker(
-        location=[info["lat"], info["lon"]],
-        radius=12 if info["tipo"] == "Internacional" else 10,
-        color=color,
-        fill=True,
-        fill_color=color,
-        fill_opacity=0.88,
-        weight=2,
-        tooltip=f"{icao} [{badge_tipo}] — {estado_txt}",
-        popup=folium.Popup(popup_html, max_width=380),
-    ).add_to(mapa)
-
-    if mostrar_etiquetas:
-        folium.Marker(
+        folium.CircleMarker(
             location=[info["lat"], info["lon"]],
-            icon=folium.DivIcon(
-                icon_size=(80, 20),
-                icon_anchor=(-14, 10),
-                html=f'<div style="font-size:11px;font-weight:bold;color:#111;background:rgba(255,255,255,0.85);padding:1px 4px;border-radius:3px;">{icao}</div>',
-            ),
+            radius=12 if info["tipo"] == "Internacional" else 10,
+            color=color,
+            fill=True,
+            fill_color=color,
+            fill_opacity=0.88,
+            weight=2,
+            tooltip=f"{icao} [{badge_tipo}] — {estado_txt}",
+            popup=folium.Popup(popup_html, max_width=380),
         ).add_to(mapa)
 
-    resumen.append({
-        "_orden": orden,
-        "ICAO": icao,
-        "Tipo": badge_tipo,
-        "Estación": info["nombre"],
-        "Estado": estado_ico,
-        "Detalle": " | ".join(motivos) if motivos else "Dentro de parámetros",
-    })
+        if mostrar_etiquetas:
+            folium.Marker(
+                location=[info["lat"], info["lon"]],
+                icon=folium.DivIcon(
+                    icon_size=(80, 20),
+                    icon_anchor=(-14, 10),
+                    html=f'<div style="font-size:11px;font-weight:bold;color:#111;background:rgba(255,255,255,0.85);padding:1px 4px;border-radius:3px;">{icao}</div>',
+                ),
+            ).add_to(mapa)
 
-resumen.sort(key=lambda x: (x["_orden"], x["Tipo"], x["ICAO"]))
-for r in resumen:
-    r.pop("_orden", None)
-
-c1, c2, c3, c4, c5 = st.columns(5)
-c1.metric("🟢 Cumplen TAF", ok_count)
-c2.metric("🔴 Con desviación", fail_count)
-c3.metric("INT con desvío", len(desvios_int))
-c4.metric("NAC con desvío", len(desvios_nac))
-c5.metric("⚠️ SIGMET SAVF", len(sigmets))
-
-col_mapa, col_lista = st.columns([2, 1])
-
-with col_mapa:
-    st_folium(mapa, use_container_width=True, height=620, returned_objects=[])
-
-with col_lista:
-    st.subheader("Estado por estación")
-    st.dataframe(resumen, use_container_width=True, hide_index=True)
-
-# ==========================================
-# BOLETÍN DE DESVÍOS
-# ==========================================
-st.divider()
-st.subheader("📋 Boletín de Desvíos (Internacionales / Nacionales / SIGMET)")
-
-texto_boletin = generar_boletin(desvios_int, desvios_nac, sigmets, ultima_act, filtros)
-st.text_area("Vista previa del boletín (listo para copiar):", texto_boletin, height=300)
-
-st.download_button(
-    label="⬇️ Descargar Boletín (.txt)",
-    data=texto_boletin,
-    file_name=f"boletin_desvios_SAVC_{datetime.now(timezone.utc).strftime('%Y%m%d_%H%M')}Z.txt",
-    mime="text/plain",
-)
-
-# ==========================================
-# DEBUG DE SIGMET RECIBIDOS
-# ==========================================
-with st.expander("🔍 Ver SIGMET recibidos (debug)"):
-    st.write(f"Filtrados para SAVF/SAVC: **{len(sigmets)}** | Total Argentina (`SA*`): **{len(sigmets_arg)}**")
-    for s in sigmets_arg:
-        st.json({
-            "icaoId": s.get("icaoId"),
-            "firId": s.get("firId"),
-            "firName": s.get("firName"),
-            "hazard": s.get("hazard"),
-            "coords_count": len(s.get("coords") or []),
-            "rawSigmet": s.get("rawSigmet"),
+        resumen.append({
+            "_orden": orden,
+            "ICAO": icao,
+            "Tipo": badge_tipo,
+            "Estación": info["nombre"],
+            "Estado": estado_ico,
+            "Detalle": " | ".join(motivos) if motivos else "Dentro de parámetros",
         })
+
+    resumen.sort(key=lambda x: (x["_orden"], x["Tipo"], x["ICAO"]))
+    for r in resumen:
+        r.pop("_orden", None)
+
+    c1, c2, c3, c4, c5 = st.columns(5)
+    c1.metric("🟢 Cumplen TAF", ok_count)
+    c2.metric("🔴 Con desviación", fail_count)
+    c3.metric("INT con desvío", len(desvios_int))
+    c4.metric("NAC con desvío", len(desvios_nac))
+    c5.metric("⚠️ SIGMET SAVF", len(sigmets))
+
+    col_mapa, col_lista = st.columns([2, 1])
+
+    with col_mapa:
+        st_folium(mapa, use_container_width=True, height=620, returned_objects=[])
+
+    with col_lista:
+        st.subheader("Estado por estación")
+        st.dataframe(resumen, use_container_width=True, hide_index=True)
+
+    st.divider()
+    st.subheader("📋 Boletín de Desvíos (Internacionales / Nacionales / SIGMET)")
+
+    texto_boletin = generar_boletin(desvios_int, desvios_nac, sigmets, ultima_act, filtros)
+    st.text_area("Vista previa del boletín (listo para copiar):", texto_boletin, height=300)
+
+    st.download_button(
+        label="⬇️ Descargar Boletín (.txt)",
+        data=texto_boletin,
+        file_name=f"boletin_desvios_SAVC_{datetime.now(timezone.utc).strftime('%Y%m%d_%H%M')}Z.txt",
+        mime="text/plain",
+    )
+
+    with st.expander("🔍 Ver SIGMET recibidos (debug)"):
+        st.write(f"Filtrados para SAVF/SAVC: **{len(sigmets)}** | Total Argentina (`SA*`): **{len(sigmets_arg)}**")
+        for s in sigmets_arg:
+            st.json({
+                "icaoId": s.get("icaoId"),
+                "firId": s.get("firId"),
+                "firName": s.get("firName"),
+                "hazard": s.get("hazard"),
+                "coords_count": len(s.get("coords") or []),
+                "rawSigmet": s.get("rawSigmet"),
+            })
+
+# ==========================================
+# PESTAÑA 2: CARTA SIGWX (TIEMPO SIGNIFICATIVO)
+# ==========================================
+with tab_sigwx:
+    st.subheader("🌩️ Cartas de Tiempo Significativo (SIGWX)")
+    st.markdown(
+        "Desde acá podés abrir las cartas **SIGWX** oficiales vigentes o pegar una URL directa de imagen "
+        "(`PNG` / `JPG`) para visualizarla dentro de la app."
+    )
+
+    c_a, c_b = st.columns(2)
+    with c_a:
+        st.link_button(
+            "🔗 Abrir AviationWeather — SIGWX Internacionales",
+            "https://aviationweather.gov/gfa/#sigwx",
+            use_container_width=True,
+        )
+    with c_b:
+        st.link_button(
+            "🔗 Abrir SMN — Meteorología Aeronáutica",
+            "https://www.smn.gob.ar/aeronautica",
+            use_container_width=True,
+        )
+
+    st.divider()
+    url_sigwx = st.text_input(
+        "URL directa de imagen SIGWX (PNG / JPG) para mostrar acá:",
+        placeholder="https://.../sigwx_sudamerica.png",
+    )
+
+    if url_sigwx.strip():
+        try:
+            st.image(url_sigwx.strip(), caption="Carta SIGWX cargada", use_container_width=True)
+        except Exception as e:
+            st.error(f"No se pudo cargar la imagen desde esa URL: {e}")
+    else:
+        st.info("Pegá la URL directa de una carta SIGWX si querés verla incrustada, o usá los accesos directos de arriba.")
