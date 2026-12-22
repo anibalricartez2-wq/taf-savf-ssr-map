@@ -22,19 +22,43 @@ ESTACIONES_SAVC = {
     "SAWC": {"nombre": "El Calafate", "lat": -50.2803, "lon": -72.0531, "tipo": "Nacional"},
 }
 
-# Polígono aproximado de la FIR Comodoro Rivadavia (SAVF)
-# (Ajustar vértices con AIP Argentina ENR 2.1 si se requiere precisión cartográfica exacta)
+# Polígono oficial aproximado de la FIR Comodoro Rivadavia (SAVF)
+# Nota: El límite sur hacia el Polo Sur se proyecta a -85.0° para compatibilidad con Web Mercator (Leaflet/OSM).
 FIR_SAVF_COORDS = [
-    [-41.0, -71.9],  # NO - Frontera Chile / 41°S
-    [-41.0, -63.0],  # N  - Costa Atlántica / Viedma aprox
-    [-41.0, -50.0],  # NE - Proyección oceánica (encuadre regional)
-    [-60.0, -50.0],  # SE - Sur Atlántico
-    [-60.0, -67.2],  # S  - Cabo de Hornos / Mar de Drake
-    [-55.0, -67.2],  # Tierra del Fuego / Canal Beagle
-    [-52.3, -68.4],  # Estrecho de Magallanes
-    [-50.5, -73.5],  # Frontera Chile (Santa Cruz)
-    [-46.0, -71.9],  # Frontera Chile (Chubut/Santa Cruz)
-    [-41.0, -71.9],  # Cierre
+    # Inicio (Norte / Límite con FIR Ezeiza)
+    [-39.2833, -63.1167],  # 39°17'S 063°07'W (Costa bonaerense)
+    [-46.0000, -45.0000],  # 46°00'S 045°00'W
+    # Este (Sector Oceánico Atlántico)
+    [-46.0000, -10.0000],  # 46°00'S 010°00'W
+    [-85.0000, -10.0000],  # Meridiano 010°00'W hacia el Polo Sur
+    # Sur y Suroeste (Sector Antártico y Pasaje de Drake)
+    [-85.0000, -74.0000],  # Desde Polo Sur por meridiano 074°00'W
+    [-60.0000, -74.0000],  # 60°00'S 074°00'W
+    [-60.0000, -67.2667],  # 60°00'S 067°16'W
+    # Canal Beagle e Isla de los Estados
+    [-58.3500, -67.2667],  # 58°21'S 067°16'W
+    [-56.3667, -67.2667],  # 56°22'S 067°16'W
+    [-56.3667, -65.7167],  # 56°22'S 065°43'W
+    [-55.3667, -65.7167],  # 55°22'S 065°43'W
+    [-55.1833, -66.0667],  # 55°11'S 066°04'W
+    [-55.1167, -66.4167],  # 55°07'S 066°25'W
+    # Oeste (Límite internacional fronterizo con Chile)
+    [-54.8500, -68.6000],  # Canal Beagle / Isla Grande TdF
+    [-52.6500, -68.6000],  # Boca Oriental Estrecho de Magallanes aprox.
+    [-52.0000, -70.0000],  # Límite Santa Cruz / Magallanes
+    [-51.7000, -72.2500],  # Última Esperanza / El Calafate
+    [-50.5000, -73.5000],  # Hielo Continental Sur
+    [-49.3000, -73.1000],  # El Chaltén / Fitz Roy
+    [-48.0000, -72.3000],  # Lago O'Higgins / San Martín
+    [-46.8000, -71.9500],  # Perito Moreno / Lago Buenos Aires
+    [-45.0000, -71.6500],  # Límite Chubut
+    [-43.5000, -71.7500],  # Futaleufú / Trevelin
+    [-42.0000, -71.7500],  # Lago Puelo / El Bolsón
+    [-41.4500, -71.8500],  # 41°27'S - Frontera Chile
+    # Noroeste (Arco 35 NM VOR BAR y cierre con FIR Ezeiza)
+    [-41.7000, -71.1500],  # Referencia sur arco 35 NM VOR BAR
+    [-41.3333, -70.4500],  # 41°20'S 070°27'W
+    [-39.2833, -63.1167],  # Cierre en 39°17'S 063°07'W
 ]
 
 COLOR_SIGMET = {
@@ -338,31 +362,39 @@ sigmets = obtener_sigmets_savf()
 
 st.caption(f"Última consulta a AviationWeather: **{ultima_act}** · Refresh automático de caché cada **15 min**.")
 
-# Mapa con OpenStreetMap por defecto + capas alternativas
-mapa = folium.Map(location=[-48.5, -67.5], zoom_start=5, tiles="OpenStreetMap")
+# Mapa con SATÉLITE (Esri) por defecto + capas alternativas
+mapa = folium.Map(location=[-48.5, -67.5], zoom_start=5, tiles=None)
 
 folium.TileLayer(
     tiles="https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}",
     attr="Esri",
     name="Satélite (Esri)",
+    show=True,
+).add_to(mapa)
+
+folium.TileLayer(
+    tiles="OpenStreetMap",
+    name="Mapa (OpenStreetMap)",
+    show=False,
 ).add_to(mapa)
 
 folium.TileLayer(
     tiles="https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png",
     attr="CARTO",
     name="Oscuro (Carto)",
+    show=False,
 ).add_to(mapa)
 
 # 1) Límite FIR SAVF
 if mostrar_fir:
     folium.Polygon(
         locations=FIR_SAVF_COORDS,
-        color="#3498db",
+        color="#38bdf8",
         weight=2,
         dash_array="6, 6",
         fill=True,
-        fill_color="#3498db",
-        fill_opacity=0.05,
+        fill_color="#38bdf8",
+        fill_opacity=0.06,
         tooltip="FIR Comodoro Rivadavia (SAVF)",
     ).add_to(mapa)
 
@@ -385,7 +417,7 @@ if mostrar_sigmets and sigmets:
             weight=2,
             fill=True,
             fill_color=color_s,
-            fill_opacity=0.28,
+            fill_opacity=0.32,
             tooltip=f"SIGMET {hazard}",
             popup=folium.Popup(
                 f"<div style='width:300px;font-size:11px;'><b>SIGMET {hazard}</b><br><code>{raw_s}</code></div>",
@@ -458,7 +490,7 @@ for icao, info in ESTACIONES_SAVC.items():
         color=color,
         fill=True,
         fill_color=color,
-        fill_opacity=0.85,
+        fill_opacity=0.88,
         weight=2,
         tooltip=f"{icao} [{badge_tipo}] — {estado_txt}",
         popup=folium.Popup(popup_html, max_width=380),
@@ -470,7 +502,7 @@ for icao, info in ESTACIONES_SAVC.items():
             icon=folium.DivIcon(
                 icon_size=(80, 20),
                 icon_anchor=(-14, 10),
-                html=f'<div style="font-size:11px;font-weight:bold;color:#111;background:rgba(255,255,255,0.8);padding:1px 4px;border-radius:3px;">{icao}</div>',
+                html=f'<div style="font-size:11px;font-weight:bold;color:#111;background:rgba(255,255,255,0.85);padding:1px 4px;border-radius:3px;">{icao}</div>',
             ),
         ).add_to(mapa)
 
