@@ -22,12 +22,35 @@ ESTACIONES_SAVC = {
     "SAWC": {"nombre": "El Calafate", "lat": -50.2803, "lon": -72.0531, "tipo": "Nacional"},
 }
 
+# Polígono aproximado de la FIR Comodoro Rivadavia (SAVF)
+# (Ajustar vértices con AIP Argentina ENR 2.1 si se requiere precisión cartográfica exacta)
+FIR_SAVF_COORDS = [
+    [-41.0, -71.9],  # NO - Frontera Chile / 41°S
+    [-41.0, -63.0],  # N  - Costa Atlántica / Viedma aprox
+    [-41.0, -50.0],  # NE - Proyección oceánica (encuadre regional)
+    [-60.0, -50.0],  # SE - Sur Atlántico
+    [-60.0, -67.2],  # S  - Cabo de Hornos / Mar de Drake
+    [-55.0, -67.2],  # Tierra del Fuego / Canal Beagle
+    [-52.3, -68.4],  # Estrecho de Magallanes
+    [-50.5, -73.5],  # Frontera Chile (Santa Cruz)
+    [-46.0, -71.9],  # Frontera Chile (Chubut/Santa Cruz)
+    [-41.0, -71.9],  # Cierre
+]
+
+COLOR_SIGMET = {
+    "TS": "#9b59b6",    # Tormenta (violeta)
+    "TURB": "#e67e22",  # Turbulencia (naranja)
+    "ICE": "#00bcd4",   # Engelamiento (cian)
+    "MTW": "#f1c40f",   # Onda de montaña (amarillo)
+    "VA": "#2c3e50",    # Ceniza volcánica (gris oscuro)
+}
+
 UMBRALES_VIS = [800, 1500, 3000, 5000]
 UMBRALES_TECHO = [200, 500, 1000, 1500]
 WX_SIG = ("TS", "GR", "GS", "FZ", "RA", "DZ", "SN", "SG", "PL", "FG", "SS", "DS", "FC", "VA", "BLSN", "DRSN")
 
 # ==========================================
-# CONSULTA GRATUITA SIN API KEY (REFRESH 15 MIN)
+# CONSULTAS GRATUITAS SIN API KEY (REFRESH 15 MIN)
 # ==========================================
 @st.cache_data(ttl=900)
 def obtener_datos_awc(icaos: list):
@@ -54,10 +77,30 @@ def obtener_datos_awc(icaos: list):
             for item in r_t.json():
                 tafs[item.get("icaoId")] = item
     except Exception as e:
-        st.error(f"Error consultando AviationWeather: {e}")
+        st.error(f"Error consultando METAR/TAF en AviationWeather: {e}")
 
     ultima_actualizacion = datetime.now(timezone.utc).strftime("%d/%m/%Y %H:%M UTC")
     return metars, tafs, ultima_actualizacion
+
+@st.cache_data(ttl=900)
+def obtener_sigmets_savf():
+    headers = {"User-Agent": "Vigilancia-FIR-SAVC-Streamlit/1.0"}
+    sigmets_savf = []
+    try:
+        r = requests.get(
+            "https://aviationweather.gov/api/data/isigmet?format=json",
+            headers=headers,
+            timeout=15,
+        )
+        if r.status_code == 200 and r.text.strip():
+            for s in r.json():
+                icao_emisor = str(s.get("icaoId") or "").upper()
+                raw = str(s.get("rawSigmet") or "").upper()
+                if icao_emisor == "SAVF" or "SAVF" in raw or "COMODORO" in raw:
+                    sigmets_savf.append(s)
+    except Exception as e:
+        st.warning(f"No se pudieron consultar SIGMETs: {e}")
+    return sigmets_savf
 
 # ==========================================
 # FUNCIONES AUXILIARES DE AUDITORÍA
@@ -205,7 +248,7 @@ def evaluar_cumplimiento_taf(m_data: dict, t_data: dict, filtros: dict):
 
     return False, desvios_base
 
-def generar_boletin(desvios_int: list, desvios_nac: list, fecha_utc: str, filtros: dict):
+def generar_boletin(desvios_int: list, desvios_nac: list, sigmets: list, fecha_utc: str, filtros: dict):
     criterios_activos = [k.upper() for k, v in filtros.items() if v]
     lineas = [
         "==================================================",
@@ -242,12 +285,24 @@ def generar_boletin(desvios_int: list, desvios_nac: list, fecha_utc: str, filtro
         lineas.append("  Sin desviaciones registradas.")
         lineas.append("")
 
+    lineas.append("■ SIGMET VIGENTES (FIR SAVF)")
+    lineas.append("--------------------------------------------------")
+    if sigmets:
+        for s in sigmets:
+            hazard = str(s.get("hazard") or "OTRO").upper()
+            raw_s = s.get("rawSigmet", "Sin texto")
+            lineas.append(f"• [{hazard}] {raw_s}")
+            lineas.append("")
+    else:
+        lineas.append("  Sin SIGMET vigentes.")
+        lineas.append("")
+
     return "\n".join(lineas)
 
 # ==========================================
 # INTERFAZ STREAMLIT
 # ==========================================
-st.title("🛰️ Vigilancia FIR SAVC — Mapa de Cumplimiento TAF")
+st.title("🛰️ Vigilancia FIR SAVC — Mapa de Cumplimiento TAF y SIGMET")
 
 with st.sidebar:
     st.header("Clasificación de aeródromos")
@@ -268,16 +323,23 @@ with st.sidebar:
     }
 
     st.divider()
-    st.header("Mapa")
+    st.header("Capas del mapa")
+    mostrar_fir = st.checkbox("Mostrar límite FIR SAVF", value=True)
+    mostrar_sigmets = st.checkbox("Mostrar SIGMET vigentes", value=True)
     mostrar_etiquetas = st.checkbox("Mostrar etiquetas ICAO", value=True)
+
+    st.divider()
     if st.button("🔄 Forzar actualización ahora"):
         st.cache_data.clear()
 
-# Siempre consultamos los 8 para tener el boletín completo
+# Consultas a AviationWeather (caché de 15 min)
 metars, tafs, ultima_act = obtener_datos_awc(list(ESTACIONES_SAVC.keys()))
+sigmets = obtener_sigmets_savf()
+
 st.caption(f"Última consulta a AviationWeather: **{ultima_act}** · Refresh automático de caché cada **15 min**.")
 
-mapa = folium.Map(location=[-47.5, -68.0], zoom_start=5, tiles="OpenStreetMap")
+# Mapa con OpenStreetMap por defecto + capas alternativas
+mapa = folium.Map(location=[-48.5, -67.5], zoom_start=5, tiles="OpenStreetMap")
 
 folium.TileLayer(
     tiles="https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}",
@@ -291,8 +353,49 @@ folium.TileLayer(
     name="Oscuro (Carto)",
 ).add_to(mapa)
 
+# 1) Límite FIR SAVF
+if mostrar_fir:
+    folium.Polygon(
+        locations=FIR_SAVF_COORDS,
+        color="#3498db",
+        weight=2,
+        dash_array="6, 6",
+        fill=True,
+        fill_color="#3498db",
+        fill_opacity=0.05,
+        tooltip="FIR Comodoro Rivadavia (SAVF)",
+    ).add_to(mapa)
+
+# 2) SIGMET vigentes
+if mostrar_sigmets and sigmets:
+    for s in sigmets:
+        coords = s.get("coords") or []
+        if len(coords) < 3:
+            continue
+        poly = [[c["lat"], c["lon"]] for c in coords if "lat" in c and "lon" in c]
+        if len(poly) < 3:
+            continue
+        hazard = str(s.get("hazard") or "OTRO").upper()
+        color_s = COLOR_SIGMET.get(hazard, "#ff4757")
+        raw_s = s.get("rawSigmet", "Sin texto")
+
+        folium.Polygon(
+            locations=poly,
+            color=color_s,
+            weight=2,
+            fill=True,
+            fill_color=color_s,
+            fill_opacity=0.28,
+            tooltip=f"SIGMET {hazard}",
+            popup=folium.Popup(
+                f"<div style='width:300px;font-size:11px;'><b>SIGMET {hazard}</b><br><code>{raw_s}</code></div>",
+                max_width=320,
+            ),
+        ).add_to(mapa)
+
 folium.LayerControl().add_to(mapa)
 
+# 3) Estaciones METAR/TAF
 resumen = []
 desvios_int = []
 desvios_nac = []
@@ -384,16 +487,17 @@ resumen.sort(key=lambda x: (x["_orden"], x["Tipo"], x["ICAO"]))
 for r in resumen:
     r.pop("_orden", None)
 
-c1, c2, c3, c4 = st.columns(4)
+c1, c2, c3, c4, c5 = st.columns(5)
 c1.metric("🟢 Cumplen TAF", ok_count)
 c2.metric("🔴 Con desviación", fail_count)
 c3.metric("INT con desvío", len(desvios_int))
 c4.metric("NAC con desvío", len(desvios_nac))
+c5.metric("⚠️ SIGMET SAVF", len(sigmets))
 
 col_mapa, col_lista = st.columns([2, 1])
 
 with col_mapa:
-    st_folium(mapa, use_container_width=True, height=600, returned_objects=[])
+    st_folium(mapa, use_container_width=True, height=620, returned_objects=[])
 
 with col_lista:
     st.subheader("Estado por estación")
@@ -403,10 +507,10 @@ with col_lista:
 # BOLETÍN DE DESVÍOS
 # ==========================================
 st.divider()
-st.subheader("📋 Boletín de Desvíos (Internacionales / Nacionales)")
+st.subheader("📋 Boletín de Desvíos (Internacionales / Nacionales / SIGMET)")
 
-texto_boletin = generar_boletin(desvios_int, desvios_nac, ultima_act, filtros)
-st.text_area("Vista previa del boletín (listo para copiar):", texto_boletin, height=280)
+texto_boletin = generar_boletin(desvios_int, desvios_nac, sigmets, ultima_act, filtros)
+st.text_area("Vista previa del boletín (listo para copiar):", texto_boletin, height=300)
 
 st.download_button(
     label="⬇️ Descargar Boletín (.txt)",
