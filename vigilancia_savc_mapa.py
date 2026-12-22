@@ -28,9 +28,9 @@ UMBRALES_TECHO = [200, 500, 1000, 1500]
 WX_SIG = ("TS", "GR", "GS", "FZ", "RA", "DZ", "SN", "SG", "PL", "FG", "SS", "DS", "FC", "VA", "BLSN", "DRSN")
 
 # ==========================================
-# CONSULTA GRATUITA SIN API KEY (AVIATIONWEATHER.GOV)
+# CONSULTA GRATUITA SIN API KEY (REFRESH 15 MIN)
 # ==========================================
-@st.cache_data(ttl=300)
+@st.cache_data(ttl=900)
 def obtener_datos_awc(icaos: list):
     ids = ",".join(icaos)
     headers = {"User-Agent": "Vigilancia-FIR-SAVC-Streamlit/1.0"}
@@ -57,7 +57,8 @@ def obtener_datos_awc(icaos: list):
     except Exception as e:
         st.error(f"Error consultando AviationWeather: {e}")
 
-    return metars, tafs
+    ultima_actualizacion = datetime.now(timezone.utc).strftime("%H:%M UTC")
+    return metars, tafs, ultima_actualizacion
 
 # ==========================================
 # FUNCIONES AUXILIARES DE AUDITORÍA
@@ -129,10 +130,10 @@ def fcst_activos(taf_data: dict, ref_epoch: float):
 
     return base, temporales
 
-def comparar_bloque(m_data: dict, f_block: dict):
+def comparar_bloque(m_data: dict, f_block: dict, filtros: dict):
     desvios = []
 
-    # --- VIENTO ---
+    # --- VIENTO / RÁFAGAS ---
     m_spd = m_data.get("wspd") or 0
     m_gst = m_data.get("wgst") or 0
     m_dir = m_data.get("wdir")
@@ -141,45 +142,52 @@ def comparar_bloque(m_data: dict, f_block: dict):
     f_gst = f_block.get("wgst") or 0
     f_dir = f_block.get("wdir")
 
-    if abs(m_spd - f_spd) >= 10:
-        desvios.append(f"Viento: METAR {m_spd} kt vs TAF {f_spd} kt")
-    if abs(m_gst - f_gst) >= 10 and (m_gst > 0 or f_gst > 0):
-        desvios.append(f"Ráfaga: METAR {m_gst} kt vs TAF {f_gst} kt")
-    if isinstance(m_dir, (int, float)) and isinstance(f_dir, (int, float)) and (m_spd >= 10 or f_spd >= 10):
-        da = diff_angular(m_dir, f_dir)
-        if da >= 60:
-            desvios.append(f"Dirección: {int(m_dir)}° vs {int(f_dir)}° (Δ{int(da)}°)")
+    if filtros["viento"]:
+        if abs(m_spd - f_spd) >= 10:
+            desvios.append(f"Viento: METAR {m_spd} kt vs TAF {f_spd} kt")
+        if abs(m_gst - f_gst) >= 10 and (m_gst > 0 or f_gst > 0):
+            desvios.append(f"Ráfaga: METAR {m_gst} kt vs TAF {f_gst} kt")
+
+    # --- DIRECCIÓN ---
+    if filtros["direccion"]:
+        if isinstance(m_dir, (int, float)) and isinstance(f_dir, (int, float)) and (m_spd >= 10 or f_spd >= 10):
+            da = diff_angular(m_dir, f_dir)
+            if da >= 60:
+                desvios.append(f"Dirección: {int(m_dir)}° vs {int(f_dir)}° (Δ{int(da)}°)")
 
     # --- VISIBILIDAD ---
-    m_vis = obtener_vis_metros(m_data.get("visib"))
-    f_vis = obtener_vis_metros(f_block.get("visib"))
-    u_vis = cruza_umbral(m_vis, f_vis, UMBRALES_VIS)
-    if u_vis is not None:
-        desvios.append(f"Visibilidad: {int(m_vis)} m vs TAF {int(f_vis)} m (umbral {u_vis} m)")
+    if filtros["visibilidad"]:
+        m_vis = obtener_vis_metros(m_data.get("visib"))
+        f_vis = obtener_vis_metros(f_block.get("visib"))
+        u_vis = cruza_umbral(m_vis, f_vis, UMBRALES_VIS)
+        if u_vis is not None:
+            desvios.append(f"Visibilidad: {int(m_vis)} m vs TAF {int(f_vis)} m (umbral {u_vis} m)")
 
     # --- TECHO ---
-    m_cig = obtener_techo_ft(m_data.get("clouds"))
-    f_cig = obtener_techo_ft(f_block.get("clouds"))
-    u_cig = cruza_umbral(m_cig, f_cig, UMBRALES_TECHO)
-    if u_cig is not None:
-        m_txt = f"{int(m_cig)} ft" if m_cig < 9999 else "SIN TECHO"
-        f_txt = f"{int(f_cig)} ft" if f_cig < 9999 else "SIN TECHO"
-        desvios.append(f"Techo: {m_txt} vs TAF {f_txt} (umbral {u_cig} ft)")
+    if filtros["techo"]:
+        m_cig = obtener_techo_ft(m_data.get("clouds"))
+        f_cig = obtener_techo_ft(f_block.get("clouds"))
+        u_cig = cruza_umbral(m_cig, f_cig, UMBRALES_TECHO)
+        if u_cig is not None:
+            m_txt = f"{int(m_cig)} ft" if m_cig < 9999 else "SIN TECHO"
+            f_txt = f"{int(f_cig)} ft" if f_cig < 9999 else "SIN TECHO"
+            desvios.append(f"Techo: {m_txt} vs TAF {f_txt} (umbral {u_cig} ft)")
 
-    # --- TIEMPO PRESENTE ---
-    m_wx = extraer_wx_sig(m_data.get("wxString"))
-    f_wx = extraer_wx_sig(f_block.get("wxString"))
-    if m_wx != f_wx:
-        faltan = m_wx - f_wx
-        sobran = f_wx - m_wx
-        if faltan:
-            desvios.append(f"WX no previsto: {', '.join(sorted(faltan))}")
-        if sobran:
-            desvios.append(f"WX cesó/no ocurre: {', '.join(sorted(sobran))}")
+    # --- TIEMPO PRESENTE (WX) ---
+    if filtros["wx"]:
+        m_wx = extraer_wx_sig(m_data.get("wxString"))
+        f_wx = extraer_wx_sig(f_block.get("wxString"))
+        if m_wx != f_wx:
+            faltan = m_wx - f_wx
+            sobran = f_wx - m_wx
+            if faltan:
+                desvios.append(f"WX no previsto: {', '.join(sorted(faltan))}")
+            if sobran:
+                desvios.append(f"WX cesó/no ocurre: {', '.join(sorted(sobran))}")
 
     return desvios
 
-def evaluar_cumplimiento_taf(m_data: dict, t_data: dict):
+def evaluar_cumplimiento_taf(m_data: dict, t_data: dict, filtros: dict):
     if not m_data or not t_data:
         return None, ["Falta METAR o TAF vigente"]
 
@@ -188,12 +196,12 @@ def evaluar_cumplimiento_taf(m_data: dict, t_data: dict):
     if not base:
         return None, ["TAF sin periodos decodificables"]
 
-    desvios_base = comparar_bloque(m_data, base)
+    desvios_base = comparar_bloque(m_data, base, filtros)
     if not desvios_base:
         return True, []
 
     for temp in temporales:
-        if len(comparar_bloque(m_data, temp)) == 0:
+        if len(comparar_bloque(m_data, temp, filtros)) == 0:
             return True, ["Cubierto por TEMPO/PROB vigente"]
 
     return False, desvios_base
@@ -204,14 +212,40 @@ def evaluar_cumplimiento_taf(m_data: dict, t_data: dict):
 st.title("🛰️ Vigilancia FIR SAVC — Mapa de Cumplimiento TAF")
 
 with st.sidebar:
-    st.header("Opciones")
+    st.header("Desviaciones a avisar")
+    filtros = {
+        "viento": st.checkbox("Viento / Ráfagas (≥ 10 kt)", value=True),
+        "direccion": st.checkbox("Dirección de viento (≥ 60°)", value=True),
+        "visibilidad": st.checkbox("Visibilidad (umbrales)", value=True),
+        "techo": st.checkbox("Techo BKN/OVC (umbrales)", value=True),
+        "wx": st.checkbox("Tiempo presente (WX)", value=True),
+    }
+
+    st.divider()
+    st.header("Mapa")
     mostrar_etiquetas = st.checkbox("Mostrar etiquetas ICAO", value=True)
-    if st.button("🔄 Actualizar datos"):
+    if st.button("🔄 Forzar actualización ahora"):
         st.cache_data.clear()
 
-metars, tafs = obtener_datos_awc(list(ESTACIONES_SAVC.keys()))
+metars, tafs, ultima_act = obtener_datos_awc(list(ESTACIONES_SAVC.keys()))
+st.caption(f"Última consulta a AviationWeather: **{ultima_act}** · Refresh automático de caché cada **15 min**.")
 
-mapa = folium.Map(location=[-47.5, -68.0], zoom_start=5, tiles="CartoDB dark_matter")
+# Mapa con OpenStreetMap por defecto + capas alternativas
+mapa = folium.Map(location=[-47.5, -68.0], zoom_start=5, tiles="OpenStreetMap")
+
+folium.TileLayer(
+    tiles="https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}",
+    attr="Esri",
+    name="Satélite (Esri)",
+).add_to(mapa)
+
+folium.TileLayer(
+    tiles="https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png",
+    attr="CARTO",
+    name="Oscuro (Carto)",
+).add_to(mapa)
+
+folium.LayerControl().add_to(mapa)
 
 resumen = []
 ok_count = 0
@@ -223,7 +257,7 @@ for icao, info in ESTACIONES_SAVC.items():
     m_raw = m_data.get("rawOb", "Sin METAR") if m_data else "Sin METAR"
     t_raw = t_data.get("rawTAF", "Sin TAF") if t_data else "Sin TAF"
 
-    cumple, motivos = evaluar_cumplimiento_taf(m_data, t_data)
+    cumple, motivos = evaluar_cumplimiento_taf(m_data, t_data, filtros)
 
     if cumple is True:
         color, estado_txt, estado_ico, orden = "#2ecc71", "CUMPLE TAF", "🟢 OK", 2
@@ -264,7 +298,7 @@ for icao, info in ESTACIONES_SAVC.items():
             icon=folium.DivIcon(
                 icon_size=(60, 20),
                 icon_anchor=(-14, 10),
-                html=f'<div style="font-size:11px;font-weight:bold;color:white;text-shadow:1px 1px 2px black;">{icao}</div>',
+                html=f'<div style="font-size:11px;font-weight:bold;color:#111;background:rgba(255,255,255,0.75);padding:1px 4px;border-radius:3px;">{icao}</div>',
             ),
         ).add_to(mapa)
 
