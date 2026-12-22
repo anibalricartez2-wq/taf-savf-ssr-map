@@ -7,20 +7,19 @@ from datetime import datetime, timezone
 st.set_page_config(page_title="Vigilancia FIR SAVC - Mapa", layout="wide")
 
 # ==========================================
-# AERÓDROMOS FIR SAVC
+# AERÓDROMOS FIR SAVC CLASIFICADOS
 # ==========================================
 ESTACIONES_SAVC = {
-    "SAVC": {"nombre": "Comodoro Rivadavia", "lat": -45.7853, "lon": -67.4655},
-    "SAVT": {"nombre": "Trelew", "lat": -43.2105, "lon": -65.2703},
-    "SAVY": {"nombre": "Puerto Madryn", "lat": -42.7592, "lon": -65.1028},
-    "SAVE": {"nombre": "Esquel", "lat": -42.9080, "lon": -71.1395},
-    "SAVV": {"nombre": "Viedma", "lat": -40.8692, "lon": -63.0003},
-    "SAWC": {"nombre": "El Calafate", "lat": -50.2803, "lon": -72.0531},
-    "SAWG": {"nombre": "Río Gallegos", "lat": -51.6089, "lon": -69.3126},
-    "SAWH": {"nombre": "Ushuaia", "lat": -54.8433, "lon": -68.2956},
-    "SAWE": {"nombre": "Río Grande", "lat": -53.7777, "lon": -67.7494},
-    "SAWP": {"nombre": "Perito Moreno", "lat": -46.5378, "lon": -70.9789},
-    "SAWU": {"nombre": "Santa Cruz", "lat": -50.0165, "lon": -68.5792},
+    # Internacionales
+    "SAVC": {"nombre": "Comodoro Rivadavia", "lat": -45.7853, "lon": -67.4655, "tipo": "Internacional"},
+    "SAWG": {"nombre": "Río Gallegos", "lat": -51.6089, "lon": -69.3126, "tipo": "Internacional"},
+    "SAWH": {"nombre": "Ushuaia", "lat": -54.8433, "lon": -68.2956, "tipo": "Internacional"},
+    "SAWE": {"nombre": "Río Grande", "lat": -53.7777, "lon": -67.7494, "tipo": "Internacional"},
+    # Nacionales
+    "SAVT": {"nombre": "Trelew", "lat": -43.2105, "lon": -65.2703, "tipo": "Nacional"},
+    "SAVE": {"nombre": "Esquel", "lat": -42.9080, "lon": -71.1395, "tipo": "Nacional"},
+    "SAVV": {"nombre": "Viedma", "lat": -40.8692, "lon": -63.0003, "tipo": "Nacional"},
+    "SAWC": {"nombre": "El Calafate", "lat": -50.2803, "lon": -72.0531, "tipo": "Nacional"},
 }
 
 UMBRALES_VIS = [800, 1500, 3000, 5000]
@@ -57,7 +56,7 @@ def obtener_datos_awc(icaos: list):
     except Exception as e:
         st.error(f"Error consultando AviationWeather: {e}")
 
-    ultima_actualizacion = datetime.now(timezone.utc).strftime("%H:%M UTC")
+    ultima_actualizacion = datetime.now(timezone.utc).strftime("%d/%m/%Y %H:%M UTC")
     return metars, tafs, ultima_actualizacion
 
 # ==========================================
@@ -206,12 +205,59 @@ def evaluar_cumplimiento_taf(m_data: dict, t_data: dict, filtros: dict):
 
     return False, desvios_base
 
+def generar_boletin(desvios_int: list, desvios_nac: list, fecha_utc: str, filtros: dict):
+    criterios_activos = [k.upper() for k, v in filtros.items() if v]
+    lineas = [
+        "==================================================",
+        "  BOLETÍN DE DESVÍOS METAR/TAF — FIR SAVC",
+        f"  Emisión: {fecha_utc}",
+        f"  Criterios activos: {', '.join(criterios_activos) if criterios_activos else 'NINGUNO'}",
+        "==================================================",
+        "",
+    ]
+
+    lineas.append("■ AERÓDROMOS INTERNACIONALES (SAVC, SAWG, SAWH, SAWE)")
+    lineas.append("--------------------------------------------------")
+    if desvios_int:
+        for d in desvios_int:
+            lineas.append(f"• {d['icao']} ({d['nombre']})")
+            lineas.append(f"  Desvío: {' | '.join(d['motivos'])}")
+            lineas.append(f"  METAR : {d['metar']}")
+            lineas.append(f"  TAF   : {d['taf']}")
+            lineas.append("")
+    else:
+        lineas.append("  Sin desviaciones registradas.")
+        lineas.append("")
+
+    lineas.append("■ AERÓDROMOS NACIONALES (SAVT, SAVE, SAVV, SAWC)")
+    lineas.append("--------------------------------------------------")
+    if desvios_nac:
+        for d in desvios_nac:
+            lineas.append(f"• {d['icao']} ({d['nombre']})")
+            lineas.append(f"  Desvío: {' | '.join(d['motivos'])}")
+            lineas.append(f"  METAR : {d['metar']}")
+            lineas.append(f"  TAF   : {d['taf']}")
+            lineas.append("")
+    else:
+        lineas.append("  Sin desviaciones registradas.")
+        lineas.append("")
+
+    return "\n".join(lineas)
+
 # ==========================================
 # INTERFAZ STREAMLIT
 # ==========================================
 st.title("🛰️ Vigilancia FIR SAVC — Mapa de Cumplimiento TAF")
 
 with st.sidebar:
+    st.header("Clasificación de aeródromos")
+    filtro_tipo = st.radio(
+        "Mostrar en mapa y tabla:",
+        ["Todos", "Internacionales", "Nacionales"],
+        index=0,
+    )
+
+    st.divider()
     st.header("Desviaciones a avisar")
     filtros = {
         "viento": st.checkbox("Viento / Ráfagas (≥ 10 kt)", value=True),
@@ -227,10 +273,10 @@ with st.sidebar:
     if st.button("🔄 Forzar actualización ahora"):
         st.cache_data.clear()
 
+# Siempre consultamos los 8 para tener el boletín completo
 metars, tafs, ultima_act = obtener_datos_awc(list(ESTACIONES_SAVC.keys()))
 st.caption(f"Última consulta a AviationWeather: **{ultima_act}** · Refresh automático de caché cada **15 min**.")
 
-# Mapa con OpenStreetMap por defecto + capas alternativas
 mapa = folium.Map(location=[-47.5, -68.0], zoom_start=5, tiles="OpenStreetMap")
 
 folium.TileLayer(
@@ -248,6 +294,8 @@ folium.TileLayer(
 folium.LayerControl().add_to(mapa)
 
 resumen = []
+desvios_int = []
+desvios_nac = []
 ok_count = 0
 fail_count = 0
 
@@ -259,6 +307,26 @@ for icao, info in ESTACIONES_SAVC.items():
 
     cumple, motivos = evaluar_cumplimiento_taf(m_data, t_data, filtros)
 
+    # Guardar para el boletín siempre (independiente del filtro visual)
+    if cumple is False:
+        registro_desvio = {
+            "icao": icao,
+            "nombre": info["nombre"],
+            "motivos": motivos,
+            "metar": m_raw,
+            "taf": t_raw,
+        }
+        if info["tipo"] == "Internacional":
+            desvios_int.append(registro_desvio)
+        else:
+            desvios_nac.append(registro_desvio)
+
+    # Aplicar filtro visual de clasificación
+    if filtro_tipo == "Internacionales" and info["tipo"] != "Internacional":
+        continue
+    if filtro_tipo == "Nacionales" and info["tipo"] != "Nacional":
+        continue
+
     if cumple is True:
         color, estado_txt, estado_ico, orden = "#2ecc71", "CUMPLE TAF", "🟢 OK", 2
         ok_count += 1
@@ -269,10 +337,11 @@ for icao, info in ESTACIONES_SAVC.items():
         color, estado_txt, estado_ico, orden = "#95a5a6", "SIN DATOS", "⚪ SIN DATOS", 1
 
     motivos_html = "<br>".join([f"• {m}" for m in motivos]) if motivos else "Sin desviaciones detectadas."
+    badge_tipo = "INT" if info["tipo"] == "Internacional" else "NAC"
 
     popup_html = f"""
     <div style="font-family: sans-serif; width: 340px; font-size: 12px;">
-        <h4 style="margin: 0 0 4px 0; color: {color};">{icao} — {info['nombre']} ({estado_txt})</h4>
+        <h4 style="margin: 0 0 4px 0; color: {color};">{icao} [{badge_tipo}] — {info['nombre']} ({estado_txt})</h4>
         <hr style="margin: 4px 0;">
         <b>Auditoría:</b><br>{motivos_html}<br><br>
         <b>METAR:</b><br><code>{m_raw}</code><br><br>
@@ -282,13 +351,13 @@ for icao, info in ESTACIONES_SAVC.items():
 
     folium.CircleMarker(
         location=[info["lat"], info["lon"]],
-        radius=11,
+        radius=12 if info["tipo"] == "Internacional" else 10,
         color=color,
         fill=True,
         fill_color=color,
         fill_opacity=0.85,
         weight=2,
-        tooltip=f"{icao} — {estado_txt}",
+        tooltip=f"{icao} [{badge_tipo}] — {estado_txt}",
         popup=folium.Popup(popup_html, max_width=380),
     ).add_to(mapa)
 
@@ -296,34 +365,52 @@ for icao, info in ESTACIONES_SAVC.items():
         folium.Marker(
             location=[info["lat"], info["lon"]],
             icon=folium.DivIcon(
-                icon_size=(60, 20),
+                icon_size=(80, 20),
                 icon_anchor=(-14, 10),
-                html=f'<div style="font-size:11px;font-weight:bold;color:#111;background:rgba(255,255,255,0.75);padding:1px 4px;border-radius:3px;">{icao}</div>',
+                html=f'<div style="font-size:11px;font-weight:bold;color:#111;background:rgba(255,255,255,0.8);padding:1px 4px;border-radius:3px;">{icao}</div>',
             ),
         ).add_to(mapa)
 
     resumen.append({
         "_orden": orden,
         "ICAO": icao,
+        "Tipo": badge_tipo,
         "Estación": info["nombre"],
         "Estado": estado_ico,
         "Detalle": " | ".join(motivos) if motivos else "Dentro de parámetros",
     })
 
-resumen.sort(key=lambda x: (x["_orden"], x["ICAO"]))
+resumen.sort(key=lambda x: (x["_orden"], x["Tipo"], x["ICAO"]))
 for r in resumen:
     r.pop("_orden", None)
 
-c1, c2, c3 = st.columns(3)
+c1, c2, c3, c4 = st.columns(4)
 c1.metric("🟢 Cumplen TAF", ok_count)
 c2.metric("🔴 Con desviación", fail_count)
-c3.metric("Total monitoreadas", len(ESTACIONES_SAVC))
+c3.metric("INT con desvío", len(desvios_int))
+c4.metric("NAC con desvío", len(desvios_nac))
 
 col_mapa, col_lista = st.columns([2, 1])
 
 with col_mapa:
-    st_folium(mapa, use_container_width=True, height=620, returned_objects=[])
+    st_folium(mapa, use_container_width=True, height=600, returned_objects=[])
 
 with col_lista:
     st.subheader("Estado por estación")
     st.dataframe(resumen, use_container_width=True, hide_index=True)
+
+# ==========================================
+# BOLETÍN DE DESVÍOS
+# ==========================================
+st.divider()
+st.subheader("📋 Boletín de Desvíos (Internacionales / Nacionales)")
+
+texto_boletin = generar_boletin(desvios_int, desvios_nac, ultima_act, filtros)
+st.text_area("Vista previa del boletín (listo para copiar):", texto_boletin, height=280)
+
+st.download_button(
+    label="⬇️ Descargar Boletín (.txt)",
+    data=texto_boletin,
+    file_name=f"boletin_desvios_SAVC_{datetime.now(timezone.utc).strftime('%Y%m%d_%H%M')}Z.txt",
+    mime="text/plain",
+)
