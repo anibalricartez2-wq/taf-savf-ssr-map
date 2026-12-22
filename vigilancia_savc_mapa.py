@@ -69,6 +69,21 @@ COLOR_SIGMET = {
     "VA": "#2c3e50",    # Ceniza volcánica (gris oscuro)
 }
 
+SIGWX_URLS = {
+    "SIGWX Alto Nivel — Américas (SWH / FL250–FL630)": [
+        "https://aviationweather.gov/data/products/sigwx/swh_americas.png",
+        "https://aviationweather.gov/data/products/sigwx/swh_americas.gif",
+    ],
+    "SIGWX Alto Nivel — Atlántico / Sudamérica (Area B1)": [
+        "https://aviationweather.gov/data/products/sigwx/swh_b1.png",
+        "https://aviationweather.gov/data/products/sigwx/swh_b1.gif",
+    ],
+    "SIGWX Nivel Medio — Américas (SWM / FL100–FL450)": [
+        "https://aviationweather.gov/data/products/sigwx/swm_americas.png",
+        "https://aviationweather.gov/data/products/sigwx/swm_americas.gif",
+    ],
+}
+
 UMBRALES_VIS = [800, 1500, 3000, 5000]
 UMBRALES_TECHO = [200, 500, 1000, 1500]
 WX_SIG = ("TS", "GR", "GS", "FZ", "RA", "DZ", "SN", "SG", "PL", "FG", "SS", "DS", "FC", "VA", "BLSN", "DRSN")
@@ -139,6 +154,18 @@ def obtener_sigmets_savf():
     except Exception as e:
         st.warning(f"No se pudieron consultar SIGMETs: {e}")
     return sigmets_savf, sigmets_arg
+
+@st.cache_data(ttl=900)
+def descargar_imagen_sigwx(urls: list):
+    headers = {"User-Agent": "Vigilancia-FIR-SAVC-Streamlit/1.0"}
+    for u in urls:
+        try:
+            r = requests.get(u, headers=headers, timeout=15)
+            if r.status_code == 200 and r.headers.get("content-type", "").startswith("image/"):
+                return r.content, u
+        except Exception:
+            continue
+    return None, None
 
 # ==========================================
 # FUNCIONES AUXILIARES DE AUDITORÍA
@@ -575,39 +602,44 @@ with tab_mapa:
             })
 
 # ==========================================
-# PESTAÑA 2: CARTA SIGWX (TIEMPO SIGNIFICATIVO)
+# PESTAÑA 2: CARTA SIGWX (AUTOMÁTICA)
 # ==========================================
 with tab_sigwx:
     st.subheader("🌩️ Cartas de Tiempo Significativo (SIGWX)")
-    st.markdown(
-        "Desde acá podés abrir las cartas **SIGWX** oficiales vigentes o pegar una URL directa de imagen "
-        "(`PNG` / `JPG`) para visualizarla dentro de la app."
+
+    opcion_sigwx = st.selectbox(
+        "Seleccioná la carta a visualizar:",
+        list(SIGWX_URLS.keys()),
+        index=0,
     )
 
-    c_a, c_b = st.columns(2)
-    with c_a:
-        st.link_button(
-            "🔗 Abrir AviationWeather — SIGWX Internacionales",
-            "https://aviationweather.gov/gfa/#sigwx",
-            use_container_width=True,
-        )
-    with c_b:
-        st.link_button(
-            "🔗 Abrir SMN — Meteorología Aeronáutica",
-            "https://www.smn.gob.ar/aeronautica",
-            use_container_width=True,
-        )
+    img_bytes, url_ok = descargar_imagen_sigwx(SIGWX_URLS[opcion_sigwx])
 
-    st.divider()
-    url_sigwx = st.text_input(
-        "URL directa de imagen SIGWX (PNG / JPG) para mostrar acá:",
-        placeholder="https://.../sigwx_sudamerica.png",
-    )
-
-    if url_sigwx.strip():
-        try:
-            st.image(url_sigwx.strip(), caption="Carta SIGWX cargada", use_container_width=True)
-        except Exception as e:
-            st.error(f"No se pudo cargar la imagen desde esa URL: {e}")
+    if img_bytes:
+        st.image(img_bytes, caption=f"{opcion_sigwx} — Fuente: {url_ok}", use_container_width=True)
     else:
-        st.info("Pegá la URL directa de una carta SIGWX si querés verla incrustada, o usá los accesos directos de arriba.")
+        st.warning(
+            "No se pudo descargar automáticamente la imagen SIGWX en este momento "
+            "(el servidor puede haber cambiado el nombre del archivo o estar en actualización)."
+        )
+        c_a, c_b = st.columns(2)
+        with c_a:
+            st.link_button(
+                "🔗 Abrir AviationWeather — SIGWX",
+                "https://aviationweather.gov/gfa/#sigwx",
+                use_container_width=True,
+            )
+        with c_b:
+            st.link_button(
+                "🔗 Abrir SMN — Meteorología Aeronáutica",
+                "https://www.smn.gob.ar/aeronautica",
+                use_container_width=True,
+            )
+
+    with st.expander("Usar otra URL directa de imagen (opcional)"):
+        url_manual = st.text_input("URL directa (PNG / JPG / GIF):", placeholder="https://.../sigwx.png")
+        if url_manual.strip():
+            try:
+                st.image(url_manual.strip(), caption="Carta SIGWX personalizada", use_container_width=True)
+            except Exception as e:
+                st.error(f"No se pudo cargar la imagen: {e}")
