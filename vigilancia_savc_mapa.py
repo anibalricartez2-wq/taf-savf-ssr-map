@@ -110,6 +110,7 @@ def obtener_datos_awc(icaos: list):
 def obtener_sigmets_savf():
     headers = {"User-Agent": "Vigilancia-FIR-SAVC-Streamlit/1.0"}
     sigmets_savf = []
+    sigmets_arg = []
     try:
         r = requests.get(
             "https://aviationweather.gov/api/data/isigmet?format=json",
@@ -119,12 +120,27 @@ def obtener_sigmets_savf():
         if r.status_code == 200 and r.text.strip():
             for s in r.json():
                 icao_emisor = str(s.get("icaoId") or "").upper()
+                fir_id = str(s.get("firId") or "").upper()
+                fir_name = str(s.get("firName") or "").upper()
                 raw = str(s.get("rawSigmet") or "").upper()
-                if icao_emisor == "SAVF" or "SAVF" in raw or "COMODORO" in raw:
+
+                # Todos los de Argentina (para depurar)
+                if fir_id.startswith("SA") or icao_emisor.startswith("SA"):
+                    sigmets_arg.append(s)
+
+                # Filtro específico FIR Comodoro (SAVF / SAVC)
+                if (
+                    fir_id in ("SAVF", "SAVC")
+                    or icao_emisor in ("SAVF", "SAVC")
+                    or "SAVF" in raw
+                    or "SAVC" in raw
+                    or "COMODORO" in raw
+                    or "COMODORO" in fir_name
+                ):
                     sigmets_savf.append(s)
     except Exception as e:
         st.warning(f"No se pudieron consultar SIGMETs: {e}")
-    return sigmets_savf
+    return sigmets_savf, sigmets_arg
 
 # ==========================================
 # FUNCIONES AUXILIARES DE AUDITORÍA
@@ -358,7 +374,7 @@ with st.sidebar:
 
 # Consultas a AviationWeather (caché de 15 min)
 metars, tafs, ultima_act = obtener_datos_awc(list(ESTACIONES_SAVC.keys()))
-sigmets = obtener_sigmets_savf()
+sigmets, sigmets_arg = obtener_sigmets_savf()
 
 st.caption(f"Última consulta a AviationWeather: **{ultima_act}** · Refresh automático de caché cada **15 min**.")
 
@@ -550,3 +566,18 @@ st.download_button(
     file_name=f"boletin_desvios_SAVC_{datetime.now(timezone.utc).strftime('%Y%m%d_%H%M')}Z.txt",
     mime="text/plain",
 )
+
+# ==========================================
+# DEBUG DE SIGMET RECIBIDOS
+# ==========================================
+with st.expander("🔍 Ver SIGMET recibidos (debug)"):
+    st.write(f"Filtrados para SAVF/SAVC: **{len(sigmets)}** | Total Argentina (`SA*`): **{len(sigmets_arg)}**")
+    for s in sigmets_arg:
+        st.json({
+            "icaoId": s.get("icaoId"),
+            "firId": s.get("firId"),
+            "firName": s.get("firName"),
+            "hazard": s.get("hazard"),
+            "coords_count": len(s.get("coords") or []),
+            "rawSigmet": s.get("rawSigmet"),
+        })
