@@ -365,6 +365,111 @@ def generar_boletin(desvios_int: list, desvios_nac: list, sigmets: list, fecha_u
     return "\n".join(lineas)
 
 # ==========================================
+# GENERADOR DE PROPUESTA TAF AMD (FORMATO OMM)
+# ==========================================
+def formatear_viento_omm(wdir, wspd, wgst):
+    spd = int(round(wspd or 0))
+    gst = int(round(wgst or 0))
+    if spd == 0:
+        return "00000KT"
+    if isinstance(wdir, (int, float)):
+        dir_str = f"{int(round(wdir / 10.0) * 10) % 360:03d}"
+        if dir_str == "000":
+            dir_str = "360"
+    else:
+        dir_str = "VRB"
+    if gst > spd:
+        return f"{dir_str}{spd:02d}G{gst:02d}KT"
+    return f"{dir_str}{spd:02d}KT"
+
+def formatear_vis_omm(vis_val):
+    vis_m = obtener_vis_metros(vis_val)
+    if vis_m >= 9999:
+        return "9999"
+    if vis_m < 800:
+        v = int(vis_m // 50 * 50)
+    elif vis_m < 5000:
+        v = int(vis_m // 100 * 100)
+    else:
+        v = int(vis_m // 1000 * 1000)
+    return f"{max(0, min(9999, v)):04d}"
+
+def formatear_nubes_omm(clouds: list):
+    if not clouds:
+        return "NSC"
+    partes = []
+    for c in clouds:
+        cover = str(c.get("cover", "")).upper()
+        base = c.get("base")
+        if cover in ("CLR", "SKC", "NSC", "CAVOK"):
+            continue
+        if cover in ("FEW", "SCT", "BKN", "OVC", "VV") and isinstance(base, (int, float)):
+            alt_hh = max(0, int(round(base / 100.0)))
+            partes.append(f"{cover}{alt_hh:03d}")
+    return " ".join(partes) if partes else "NSC"
+
+def formatear_grupo_taf_fcst(f_block: dict):
+    """Formatea un bloque futuro (FM / BECMG / TEMPO) al estilo OMM."""
+    fcst_change = str(f_block.get("fcstChange") or "").upper()
+    t_from = f_block.get("timeFrom")
+    t_to = f_block.get("timeTo")
+
+    prefijo = ""
+    if t_from and t_to:
+        dt_f = datetime.fromtimestamp(t_from, tz=timezone.utc)
+        dt_t = datetime.fromtimestamp(t_to, tz=timezone.utc)
+        if fcst_change == "FM":
+            prefijo = f"FM{dt_f.strftime('%d%H%M')}"
+        elif fcst_change in ("BECMG", "TEMPO"):
+            prefijo = f"{fcst_change} {dt_f.strftime('%d%H')}/{dt_t.strftime('%d%H')}"
+        elif fcst_change == "PROB":
+            prob = f_block.get("probability", 30)
+            prefijo = f"PROB{prob} TEMPO {dt_f.strftime('%d%H')}/{dt_t.strftime('%d%H')}"
+
+    w_str = formatear_viento_omm(f_block.get("wdir"), f_block.get("wspd"), f_block.get("wgst"))
+    v_str = formatear_vis_omm(f_block.get("visib"))
+    wx_str = str(f_block.get("wxString") or "").strip().upper()
+    c_str = formatear_nubes_omm(f_block.get("clouds"))
+
+    partes = [p for p in [prefijo, w_str, v_str, wx_str, c_str] if p]
+    return " ".join(partes)
+
+def proponer_taf_amd(icao: str, m_data: dict, t_data: dict, ahora_utc: datetime):
+    """Genera una propuesta de TAF AMD en formato OMM a partir de la hora actual UTC."""
+    emision_str = ahora_utc.strftime("%d%H%M") + "Z"
+    inicio_val = ahora_utc.strftime("%d%H")
+
+    valid_to_epoch = t_data.get("validTimeTo")
+    if valid_to_epoch:
+        dt_fin = datetime.fromtimestamp(valid_to_epoch, tz=timezone.utc)
+        fin_val = dt_fin.strftime("%d%H")
+    else:
+        fin_val = "XX00"
+
+    w_amd = formatear_viento_omm(m_data.get("wdir"), m_data.get("wspd"), m_data.get("wgst"))
+    v_amd = formatear_vis_omm(m_data.get("visib"))
+    wx_amd = str(m_data.get("wxString") or "").strip().upper()
+    c_amd = formatear_nubes_omm(m_data.get("clouds"))
+
+    if v_amd == "9999" and not wx_amd and c_amd == "NSC":
+        bloque_base = f"{w_amd} CAVOK"
+    else:
+        partes_base = [p for p in [w_amd, v_amd, wx_amd, c_amd] if p]
+        bloque_base = " ".join(partes_base)
+
+    lineas = [f"TAF AMD {icao} {emision_str} {inicio_val}/{fin_val} {bloque_base}"]
+
+    ref_epoch = ahora_utc.timestamp()
+    for f in (t_data.get("fcsts") or []):
+        t_from = f.get("timeFrom", 0)
+        fcst_change = str(f.get("fcstChange") or "").upper()
+        if fcst_change in ("FM", "BECMG", "TEMPO", "PROB") and t_from > ref_epoch:
+            lineas.append(f"  {formatear_grupo_taf_fcst(f)}")
+
+    lineas[-1] = lineas[-1] + "="
+    return "\n".join(lineas)
+
+# ==========================================
 # INTERFAZ STREAMLIT
 # ==========================================
 st.title("🛰️ Vigilancia FIR SAVC — Mapa de Cumplimiento TAF y SIGMET")
@@ -403,7 +508,11 @@ sigmets, sigmets_arg = obtener_sigmets_savf()
 
 st.caption(f"Última consulta a AviationWeather: **{ultima_act}** · Refresh automático de caché cada **15 min**.")
 
-tab_mapa, tab_sigwx = st.tabs(["🗺️ Mapa y Vigilancia", "🌩️ Carta SIGWX"])
+tab_mapa, tab_sigwx, tab_amd = st.tabs([
+    "🗺️ Mapa y Vigilancia",
+    "🌩️ Carta SIGWX",
+    "✍️ Propuesta TAF AMD",
+])
 
 # ==========================================
 # PESTAÑA 1: MAPA Y VIGILANCIA
@@ -643,3 +752,61 @@ with tab_sigwx:
                 st.image(url_manual.strip(), caption="Carta SIGWX personalizada", use_container_width=True)
             except Exception as e:
                 st.error(f"No se pudo cargar la imagen: {e}")
+
+# ==========================================
+# PESTAÑA 3: PROPUESTA TAF AMD (FORMATO OMM)
+# ==========================================
+with tab_amd:
+    st.subheader("✍️ Propuesta de TAF AMD (Formato OMM / OACI)")
+    st.markdown(
+        "Genera un borrador de **enmienda (`TAF AMD`)** tomando el **METAR actual** como condición inicial "
+        "desde la hora UTC de consulta hasta el fin de validez del TAF vigente, conservando los grupos futuros "
+        "(`FM`, `BECMG`, `TEMPO`, `PROB`)."
+    )
+
+    ahora_utc = datetime.now(timezone.utc)
+    lista_icaos = list(ESTACIONES_SAVC.keys())
+    con_desvio = [d["icao"] for d in (desvios_int + desvios_nac)]
+    idx_default = lista_icaos.index(con_desvio[0]) if con_desvio else 0
+
+    icao_sel = st.selectbox(
+        "Seleccioná el aeródromo:",
+        lista_icaos,
+        index=idx_default,
+        format_func=lambda x: f"{x} — {ESTACIONES_SAVC[x]['nombre']}" + (" 🔴 (DESVIACIÓN)" if x in con_desvio else " 🟢"),
+    )
+
+    m_sel = metars.get(icao_sel)
+    t_sel = tafs.get(icao_sel)
+
+    if not m_sel or not t_sel:
+        st.warning(f"No hay METAR y TAF completos vigentes para **{icao_sel}** en este momento.")
+    else:
+        cumple_sel, motivos_sel = evaluar_cumplimiento_taf(m_sel, t_sel, filtros)
+        if cumple_sel is False:
+            st.error(f"**Desvíos detectados en {icao_sel}:** " + " | ".join(motivos_sel))
+        elif cumple_sel is True:
+            st.success(f"**{icao_sel}** actualmente cumple el TAF vigente (podés generar una propuesta igual si querés ajustar algo).")
+
+        c_orig1, c_orig2 = st.columns(2)
+        with c_orig1:
+            st.markdown("**METAR vigente:**")
+            st.code(m_sel.get("rawOb", "Sin METAR"), language="text")
+        with c_orig2:
+            st.markdown("**TAF vigente:**")
+            st.code(t_sel.get("rawTAF", "Sin TAF"), language="text")
+
+        st.divider()
+        propuesta_txt = proponer_taf_amd(icao_sel, m_sel, t_sel, ahora_utc)
+        amd_editado = st.text_area(
+            "Propuesta TAF AMD (editable antes de emitir/copiar):",
+            value=propuesta_txt,
+            height=180,
+        )
+
+        st.download_button(
+            label=f"⬇️ Descargar TAF AMD {icao_sel} (.txt)",
+            data=amd_editado,
+            file_name=f"TAF_AMD_{icao_sel}_{ahora_utc.strftime('%d%H%M')}Z.txt",
+            mime="text/plain",
+        )
